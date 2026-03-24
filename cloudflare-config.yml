@@ -1,0 +1,8 @@
+# Cloudflare Tunnel 配置
+tunnel: storycraft-tunnel
+credentials-file: /root/.cloudflared/storycraft-tunnel.json
+
+ingress:
+  - hostname: storycraft.local
+    service: http://localhost:80
+  - service: http_status:404
