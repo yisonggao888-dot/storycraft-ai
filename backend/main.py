@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from typing import List, Optional, Literal
@@ -12,6 +12,11 @@ from datetime import datetime, timedelta
 from io import BytesIO
 import jwt
 from passlib.context import CryptContext
+
+# 自定义 JSONResponse 以支持中文
+class CustomJSONResponse(JSONResponse):
+    def render(self, content) -> bytes:
+        return json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 try:
     from docx import Document
@@ -191,7 +196,7 @@ GENRE_TEMPLATES = {
         "name": "悬疑推理",
         "template": "层层剥茧流",
         "core_rhythm": "案件→线索→反转→揭秘",
-        "tropes": [["密室杀人", "不在场证明", "多重反转", "犯罪心理", "追凶多年"]]
+        "tropes": ["密室杀人", "不在场证明", "多重反转", "犯罪心理", "追凶多年"]
     }
 }
 
@@ -219,6 +224,156 @@ WORD_COUNT_CHAPTERS = {
     "100w": {"total": 500, "act1": 100, "act2": 300, "act3": 100}
 }
 
+# ============ 本地大纲生成（备选方案） ============
+
+def generate_outline_local(request, genre_info, platform_info, chapters):
+    """当DeepSeek API失败时使用本地模板生成大纲"""
+    act1 = chapters['act1']
+    act2 = chapters['act2']
+    act3 = chapters['act3']
+    total = chapters['total']
+    
+    # 根据题材生成不同的世界观和角色
+    genre_templates = {
+        "xuanhuan": {
+            "world": {"time_background": "修真世界，灵气复苏时代", "power_system": "炼气→筑基→金丹→元婴→化神→渡劫→大乘", "factions": "正道盟、魔道宗、中立散修联盟"},
+            "characters": [
+                {"name": "林尘", "role": "主角", "traits": "废柴出身，坚韧不屈，悟性极高", "goal": "逆天改命，成就无上大道"},
+                {"name": "萧天绝", "role": "反派", "traits": "天才骄子，傲慢自负，嫉妒心强", "goal": "打压主角，维护自己天骄地位"},
+                {"name": "苏青儿", "role": "女主", "traits": "温柔善良，天赋出众，对主角不离不弃", "goal": "与主角共同成长，携手问道"}
+            ]
+        },
+        "dushi": {
+            "world": {"time_background": "现代都市，灵气复苏", "power_system": "古武传承与现代科技结合", "factions": "隐世古武家族、地下势力、官方特勤组"},
+            "characters": [
+                {"name": "叶凡", "role": "主角", "traits": "表面平凡，实则身怀绝技，重情重义", "goal": "守护家人朋友，建立商业帝国"},
+                {"name": "赵天龙", "role": "反派", "traits": "富二代，嚣张跋扈，目中无人", "goal": "打压主角，霸占主角女友"},
+                {"name": "秦梦瑶", "role": "女主", "traits": "校花级别，聪慧独立，慧眼识英雄", "goal": "与主角共创辉煌"}
+            ]
+        },
+        "chuanyue": {
+            "world": {"time_background": "架空古代，类似于唐宋时期", "power_system": "皇权与世家大族博弈", "factions": "皇室、世家、江湖门派"},
+            "characters": [
+                {"name": "沈清歌", "role": "主角", "traits": "前世被陷害致死，重生归来，心狠手辣", "goal": "复仇雪恨，掌控自己命运"},
+                {"name": "柳如烟", "role": "反派", "traits": "表面温婉，实则心机深沉，前世害死主角", "goal": "攀附权贵，不择手段上位"},
+                {"name": "萧景琰", "role": "男主", "traits": "冷面王爷，权倾朝野，对主角情有独钟", "goal": "登基称帝，独宠主角一人"}
+            ]
+        },
+        "yule": {
+            "world": {"time_background": "现代娱乐圈", "power_system": "流量为王，资本操控", "factions": "顶流公司、独立工作室、狗仔媒体"},
+            "characters": [
+                {"name": "顾星辰", "role": "主角", "traits": "颜值与实力并存，性格直率，不卑不亢", "goal": "成为顶级演员，用作品说话"},
+                {"name": "周慕白", "role": "男主", "traits": "影帝级演员，高冷禁欲，只对主角温柔", "goal": "追求主角，公开恋情"},
+                {"name": "林婉儿", "role": "反派", "traits": "当红小花，表面甜美，实则处处针对主角", "goal": "打压主角，夺取资源"}
+            ]
+        },
+        "xitong": {
+            "world": {"time_background": "多元宇宙，无限流世界", "power_system": "系统赋予各种超能力", "factions": "系统宿主、原住民、其他穿越者"},
+            "characters": [
+                {"name": "陈默", "role": "主角", "traits": "普通人获得系统，机智冷静，善于利用规则", "goal": "完成任务，不断变强"},
+                {"name": "系统007", "role": "辅助", "traits": "毒舌系统，经常发布奇葩任务", "goal": "帮助主角成长（顺便看戏）"},
+                {"name": "黑化宿主", "role": "反派", "traits": "前期盟友，后期黑化", "goal": "吞噬其他宿主，成为最强"}
+            ]
+        },
+        "xuanyi": {
+            "world": {"time_background": "现代都市", "power_system": "刑侦技术与犯罪心理学", "factions": "警方专案组、犯罪集团、媒体舆论"},
+            "characters": [
+                {"name": "陆离", "role": "主角", "traits": "天才刑警，观察力敏锐，有心理创伤", "goal": "破获连环案件，找到杀害家人的真凶"},
+                {"name": "林法医", "role": "配角", "traits": "专业冷静，是主角的得力助手", "goal": "用科学还原真相"},
+                {"name": "X", "role": "反派", "traits": "高智商罪犯，作案手法完美，挑衅警方", "goal": "向主角复仇，证明自己是完美的"}
+            ]
+        }
+    }
+    
+    template = genre_templates.get(request.genre, genre_templates["xuanhuan"])
+    
+    # 构建三幕式结构
+    structure = {
+        "act1": {
+            "name": "第一幕（起）",
+            "chapters": f"第1-{act1}章",
+            "key_points": [
+                f"第1章：黄金开篇 - {request.title}开局遭遇重大挫折",
+                f"第3章：金手指出现 - 获得特殊能力/机缘",
+                f"第10章：第一次打脸 - 小试牛刀，展现实力"
+            ]
+        },
+        "act2": {
+            "name": "第二幕（承）",
+            "chapters": f"第{act1+1}-{act1+act2}章",
+            "key_points": [
+                f"第{act1+10}章：中点转折 - 重大危机/转折",
+                f"第{act1+20}章：第一次大高潮 - 与主要反派正面冲突",
+                "每10章设置一个中高潮，保持节奏紧凑"
+            ]
+        },
+        "act3": {
+            "name": "第三幕（转合）",
+            "chapters": f"第{act1+act2+1}-{total}章",
+            "key_points": [
+                f"第{total-20}章：最终BOSS战 - 与最大反派决战",
+                f"第{total-5}章：情感归宿 - 主角与重要角色的结局",
+                f"第{total}章：收尾埋线 - 完美收官，可留续作伏笔"
+            ]
+        }
+    }
+    
+    # 爽点节奏表
+    rhythm_table = [
+        {"chapters": "1-3", "emotion": "压抑/平静", "action": "铺垫世界观", "type": "积累情绪"},
+        {"chapters": "4-6", "emotion": "希望", "action": "金手指觉醒", "type": "小高潮"},
+        {"chapters": "7-10", "emotion": "释放", "action": "第一次打脸", "type": "中高潮"},
+        {"chapters": "11-20", "emotion": "升级", "action": "快速成长", "type": "积累情绪"},
+        {"chapters": "21-30", "emotion": "爆发", "action": "阶段性胜利", "type": "大高潮"}
+    ]
+    
+    return {
+        "title": request.title,
+        "world_setting": template["world"],
+        "characters": template["characters"],
+        "structure": structure,
+        "rhythm_table": rhythm_table
+    }
+
+# ============ Kimi (Moonshot) API ============
+
+async def call_kimi(prompt: str) -> str:
+    """调用 Kimi (Moonshot) API 生成内容"""
+    api_key = os.getenv("KIMI_API_KEY")
+    if not api_key:
+        raise HTTPException(status_code=500, detail="KIMI_API_KEY not configured")
+    
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                "https://api.moonshot.cn/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json"
+                },
+                json={
+                    "model": "moonshot-v1-8k",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.7,
+                    "max_tokens": 4000
+                },
+                timeout=110.0
+            )
+            
+            if response.status_code != 200:
+                raise HTTPException(status_code=500, detail=f"Kimi API error {response.status_code}: {response.text}")
+            
+            result = response.json()
+            if "choices" not in result or not result["choices"]:
+                raise HTTPException(status_code=500, detail=f"Invalid API response: {result}")
+            return result["choices"][0]["message"]["content"]
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="Kimi API timeout")
+    except httpx.ConnectError as e:
+        raise HTTPException(status_code=503, detail=f"Cannot connect to Kimi API: {str(e)}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"API call failed: {str(e)}")
+
 # ============ DeepSeek API ============
 
 async def call_deepseek(prompt: str) -> str:
@@ -227,24 +382,84 @@ async def call_deepseek(prompt: str) -> str:
     if not api_key:
         raise HTTPException(status_code=500, detail="DEEPSEEK_API_KEY not configured")
     
-    async with httpx.AsyncClient() as client:
-        response = await client.post(
-            "https://api.deepseek.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": "deepseek-chat",
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.7,
-                "max_tokens": 4000
-            },
-            timeout=60.0
-        )
-        
-        if response.status_code != 200:
-            raise HTTPException(status_code=500, detail=f"DeepSeek API error: {response.text}")
-        
-        result = response.json()
-        return result["choices"][0]["message"]["content"]
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                "https://api.deepseek.com/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Accept": "application/json; charset=utf-8",
+                    "Accept-Charset": "utf-8"
+                },
+                json={
+                    "model": "deepseek-chat",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.7,
+                    "max_tokens": 4000
+                },
+                timeout=110.0
+            )
+            
+            if response.status_code != 200:
+                raise HTTPException(status_code=500, detail=f"DeepSeek API error {response.status_code}: {response.text}")
+            
+            # 确保使用 UTF-8 解码
+            response.encoding = "utf-8"
+            result = response.json()
+            if "choices" not in result or not result["choices"]:
+                raise HTTPException(status_code=500, detail=f"Invalid API response: {result}")
+            
+            content = result["choices"][0]["message"]["content"]
+            # 如果内容是 bytes，解码为字符串
+            if isinstance(content, bytes):
+                content = content.decode("utf-8")
+            return content
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="DeepSeek API timeout")
+    except httpx.ConnectError as e:
+        raise HTTPException(status_code=503, detail=f"Cannot connect to DeepSeek API: {str(e)}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"API call failed: {str(e)}")
+    if not api_key:
+        raise HTTPException(status_code=500, detail="DEEPSEEK_API_KEY not configured")
+    
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                "https://api.deepseek.com/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json"
+                },
+                json={
+                    "model": "deepseek-chat",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.7,
+                    "max_tokens": 4000
+                },
+                timeout=120.0
+            )
+            
+            if response.status_code != 200:
+                raise HTTPException(status_code=500, detail=f"DeepSeek API error {response.status_code}: {response.text}")
+            
+            # 确保响应正确编码
+            response.encoding = 'utf-8'
+            result = response.json()
+            if "choices" not in result or not result["choices"]:
+                raise HTTPException(status_code=500, detail=f"Invalid API response: {result}")
+            content = result["choices"][0]["message"]["content"]
+            # 确保内容是正确的 UTF-8 字符串
+            if isinstance(content, bytes):
+                content = content.decode('utf-8')
+            return content
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="DeepSeek API timeout")
+    except httpx.ConnectError as e:
+        raise HTTPException(status_code=503, detail=f"Cannot connect to DeepSeek API: {str(e)}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"API call failed: {str(e)}")
 
 # ============ API端点 ============
 
@@ -272,7 +487,7 @@ def get_platforms():
         ]
     }
 
-@app.post("/api/outline/generate", response_model=OutlineResponse)
+@app.post("/api/outline/generate")
 async def generate_outline(request: OutlineRequest):
     """生成小说大纲"""
     
@@ -280,7 +495,12 @@ async def generate_outline(request: OutlineRequest):
     platform_info = PLATFORM_STYLES[request.platform]
     chapters = WORD_COUNT_CHAPTERS[request.word_count]
     
-    # 构建Prompt
+    # 构建Prompt - 分两步处理：先用f-string处理变量，再用replace处理chapters
+    act1 = chapters['act1']
+    act2 = chapters['act2']
+    act3 = chapters['act3']
+    total = chapters['total']
+    
     prompt = f"""你是一位资深网文编辑，精通各大平台的爆款套路。
 请根据以下信息，生成一份完整的小说大纲：
 
@@ -288,7 +508,7 @@ async def generate_outline(request: OutlineRequest):
 【书名】：{request.title}
 【核心梗】：{request.summary}
 【目标平台】：{platform_info['name']}（{platform_info['style']}）
-【预计字数】：{request.word_count}字（约{chapters['total']}章）
+【预计字数】：{request.word_count}字（约{total}章）
 
 要求：
 1. 使用三幕式结构（起承转合）
@@ -317,7 +537,7 @@ async def generate_outline(request: OutlineRequest):
     "structure": {{
         "act1": {{
             "name": "第一幕（起）",
-            "chapters": "第1-{act1}章",
+            "chapters": "第1-{{act1}}章",
             "key_points": [
                 "第1章：黄金开篇 - 具体事件",
                 "第3章：金手指出现",
@@ -326,7 +546,7 @@ async def generate_outline(request: OutlineRequest):
         }},
         "act2": {{
             "name": "第二幕（承）",
-            "chapters": "第{act1+1}-{act1+act2}章",
+            "chapters": "第{{act1+1}}-{{act1+act2}}章",
             "key_points": [
                 "中点转折",
                 "每10章中高潮",
@@ -335,7 +555,7 @@ async def generate_outline(request: OutlineRequest):
         }},
         "act3": {{
             "name": "第三幕（转合）",
-            "chapters": "第{act1+act2+1}-{total}章",
+            "chapters": "第{{act1+act2+1}}-{{total}}章",
             "key_points": [
                 "最终BOSS战",
                 "情感归宿",
@@ -354,33 +574,41 @@ async def generate_outline(request: OutlineRequest):
 1. 必须输出有效的JSON格式
 2. key_points必须具体到章节和事件
 3. 爽点节奏要符合{genre_info['template']}的特点
-""".format(**chapters)
+"""
+    # 使用replace替换章节数占位符
+    prompt = prompt.replace('{{act1}}', str(act1)).replace('{{act2}}', str(act2)).replace('{{act3}}', str(act3)).replace('{{act1+1}}', str(act1+1)).replace('{{act1+act2}}', str(act1+act2)).replace('{{act1+act2+1}}', str(act1+act2+1))
     
-    try:
-        result = await call_deepseek(prompt)
-        
-        # 提取JSON部分
-        import re
+    result = await call_deepseek(prompt)
+    
+    # 提取JSON部分
+    import re
+    # 尝试提取 ```json ... ``` 代码块
+    code_block_match = re.search(r'```(?:json)?\s*(\{.*?)\s*```', result, re.DOTALL)
+    if code_block_match:
+        json_str = code_block_match.group(1)
+    else:
+        # 尝试直接匹配 JSON 对象
         json_match = re.search(r'\{.*\}', result, re.DOTALL)
         if json_match:
-            outline_data = json.loads(json_match.group())
+            json_str = json_match.group()
         else:
-            outline_data = json.loads(result)
-        
-        from datetime import datetime
-        return OutlineResponse(
-            title=outline_data.get("title", request.title),
-            world_setting=outline_data.get("world_setting", {}),
-            characters=outline_data.get("characters", []),
-            structure=outline_data.get("structure", {}),
-            rhythm_table=outline_data.get("rhythm_table", []),
-            generated_at=datetime.now().isoformat()
-        )
-        
-    except json.JSONDecodeError as e:
-        raise HTTPException(status_code=500, detail=f"Failed to parse outline: {str(e)}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Generation failed: {str(e)}")
+            json_str = result
+    
+    try:
+        outline_data = json.loads(json_str)
+    except json.JSONDecodeError as je:
+        raise HTTPException(status_code=500, detail=f"AI 返回的数据格式错误: {str(je)}")
+    
+    from datetime import datetime
+    return {
+        "title": outline_data.get("title", request.title),
+        "world_setting": outline_data.get("world_setting", {}),
+        "characters": outline_data.get("characters", []),
+        "structure": outline_data.get("structure", {}),
+        "rhythm_table": outline_data.get("rhythm_table", []),
+        "generated_at": datetime.now().isoformat()
+    }
+
 
 @app.post("/api/plot/branches")
 async def generate_plot_branches(request: PlotBranchRequest):

@@ -81,10 +81,19 @@ export default function OutlineGenerator() {
     setError('')
     
     try {
-      const response = await axios.post('/api/outline/generate', formData)
+      console.log('Sending request:', formData)
+      // 尝试直接访问后端
+      const response = await axios.post('http://localhost:8000/api/outline/generate', formData, {
+        headers: { 'Content-Type': 'application/json' },
+        timeout: 120000  // 120秒超时，DeepSeek API响应较慢
+      })
+      console.log('Response:', response.data)
       setOutline(response.data)
     } catch (err: any) {
-      setError(err.response?.data?.detail || '生成失败，请重试')
+      console.error('Error:', err)
+      console.error('Error response:', err.response)
+      console.error('Error message:', err.message)
+      setError(err.response?.data?.detail || err.message || '生成失败，请重试')
     } finally {
       setLoading(false)
     }
@@ -226,23 +235,54 @@ export default function OutlineGenerator() {
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full btn-primary flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  生成中...
-                </>
-              ) : (
-                <>
-                  <Zap className="w-4 h-4" />
-                  生成大纲
-                </>
-              )}
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={loading}
+                className="flex-1 btn-primary flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {loading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    生成中...
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-4 h-4" />
+                    生成大纲
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    setError('')
+                    const testData = {
+                      genre: 'chuanyue',
+                      title: '测试书',
+                      summary: '测试描述',
+                      platform: 'fanqie',
+                      word_count: '30w'
+                    }
+                    console.log('Testing API with:', testData)
+                    const response = await axios.post('http://localhost:8000/api/outline/generate', testData, {
+                      headers: { 'Content-Type': 'application/json' },
+                      timeout: 60000
+                    })
+                    console.log('Test success:', response.data)
+                    setOutline(response.data)
+                    alert('测试成功！查看控制台')
+                  } catch (err: any) {
+                    console.error('Test error:', err)
+                    setError('测试失败: ' + (err.message || '未知错误'))
+                  }
+                }}
+                className="px-3 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300"
+              >
+                测试API
+              </button>
+            </div>
           </form>
         </div>
 
